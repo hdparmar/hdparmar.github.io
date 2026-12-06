@@ -7,6 +7,7 @@ import {
   trackPageView,
   trackButtonClick,
   trackScrollDepth,
+  isTrackingDisabled,
 } from '@/lib/analytics';
 
 const HEARTBEAT_INTERVAL = 30000; // 30 seconds
@@ -22,6 +23,9 @@ export const useAnalytics = () => {
   useEffect(() => {
     if (isInitialized.current) return;
     isInitialized.current = true;
+
+    // Owner's browser, ?notrack or localhost: record nothing, start no timers
+    if (isTrackingDisabled()) return;
 
     // Store session start time
     sessionStorage.setItem('analytics_session_start', Date.now().toString());

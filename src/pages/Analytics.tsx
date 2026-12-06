@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { 
   BarChart3, 
   Users, 
+  UserCheck,
   Eye, 
   Clock, 
   MousePointerClick, 
@@ -18,18 +19,27 @@ import {
   Globe
 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { excludeThisBrowser } from '@/lib/analytics';
 
 interface AnalyticsData {
   totalSessions: number;
+  uniqueVisitors: number;
   totalPageViews: number;
   avgSessionDuration: number;
   sessionDistribution: Record<string, number>;
   buttonClicks: Record<string, number>;
-  topPages: Array<{ path: string; count: number }>;
+  topPages: Array<{ path: string; views: number; visitors: number }>;
   avgScrollDepth: number;
   deviceBreakdown: Record<string, number>;
   trafficSources: Record<string, number>;
 }
+
+// Anonymous per-browser ID sent in each event's metadata (see lib/analytics)
+const visitorOf = (metadata: unknown): string | undefined => {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return undefined;
+  const id = (metadata as Record<string, unknown>).visitor_id;
+  return typeof id === 'string' ? id : undefined;
+};
 
 const Analytics = () => {
   const [data, setData] = useState<AnalyticsData | null>(null);
@@ -61,6 +71,8 @@ const Analytics = () => {
           return;
         }
 
+        // Opening the dashboard marks this browser as the owner's: never counted
+        excludeThisBrowser();
         setIsAuthorized(true);
         fetchAnalytics();
       } catch (err) {
@@ -105,6 +117,9 @@ const Analytics = () => {
 
       // Calculate metrics
       const totalSessions = sessions.length;
+      const uniqueVisitors = new Set(
+        events.map(e => visitorOf(e.metadata)).filter(Boolean)
+      ).size;
       const totalPageViews = events.filter(e => e.event_type === 'page_view').length;
       
       // Average session duration
@@ -140,18 +155,21 @@ const Analytics = () => {
           buttonClicks[id] = (buttonClicks[id] || 0) + 1;
         });
 
-      // Top pages
-      const pageCounts: Record<string, number> = {};
+      // Top pages: views, and how many different visitors saw each page
+      const pageStats: Record<string, { views: number; visitors: Set<string> }> = {};
       events
         .filter(e => e.event_type === 'page_view')
         .forEach(e => {
           const path = e.page_path || '/';
-          pageCounts[path] = (pageCounts[path] || 0) + 1;
+          const stats = (pageStats[path] ??= { views: 0, visitors: new Set() });
+          stats.views++;
+          const visitor = visitorOf(e.metadata);
+          if (visitor) stats.visitors.add(visitor);
         });
-      const topPages = Object.entries(pageCounts)
-        .map(([path, count]) => ({ path, count }))
-        .sort((a, b) => b.count - a.count)
-        .slice(0, 5);
+      const topPages = Object.entries(pageStats)
+        .map(([path, { views, visitors }]) => ({ path, views, visitors: visitors.size }))
+        .sort((a, b) => b.views - a.views)
+        .slice(0, 10);
 
       // Average scroll depth
       const scrollEvents = events.filter(e => e.event_type === 'scroll_depth');
@@ -181,6 +199,7 @@ const Analytics = () => {
 
       setData({
         totalSessions,
+        uniqueVisitors,
         totalPageViews,
         avgSessionDuration,
         sessionDistribution,
@@ -265,7 +284,17 @@ const Analytics = () => {
         ) : (
           <div className="space-y-6">
             {/* Key Metrics */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4">
+              <Card className="p-6 border-2 border-accent/20">
+                <div className="flex items-center gap-3">
+                  <UserCheck className="h-8 w-8 text-accent" />
+                  <div>
+                    <p className="text-sm text-muted-foreground">Unique Visitors</p>
+                    <p className="text-3xl font-bold text-foreground">{data.uniqueVisitors}</p>
+                  </div>
+                </div>
+              </Card>
+
               <Card className="p-6 border-2 border-accent/20">
                 <div className="flex items-center gap-3">
                   <Users className="h-8 w-8 text-accent" />
@@ -370,10 +399,20 @@ const Analytics = () => {
                   <p className="text-muted-foreground text-sm">No page views recorded yet.</p>
                 ) : (
                   <div className="space-y-3">
-                    {data.topPages.map(({ path, count }) => (
-                      <div key={path} className="flex items-center justify-between">
-                        <span className="text-sm text-foreground">{path}</span>
-                        <span className="text-sm font-bold text-accent">{count}</span>
+                    <div className="flex items-center justify-between gap-4 text-xs text-muted-foreground">
+                      <span>Page</span>
+                      <span className="flex gap-4">
+                        <span className="w-14 text-right">Views</span>
+                        <span className="w-14 text-right">Visitors</span>
+                      </span>
+                    </div>
+                    {data.topPages.map(({ path, views, visitors }) => (
+                      <div key={path} className="flex items-center justify-between gap-4">
+                        <span className="text-sm text-foreground truncate">{path}</span>
+                        <span className="flex gap-4 shrink-0">
+                          <span className="w-14 text-right text-sm font-bold text-accent">{views}</span>
+                          <span className="w-14 text-right text-sm font-bold text-accent">{visitors}</span>
+                        </span>
                       </div>
                     ))}
                   </div>

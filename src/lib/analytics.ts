@@ -1,9 +1,71 @@
 import { supabase } from "@/integrations/supabase/client";
 
-const isLocalAnalyticsDisabled = (): boolean => {
+const OPT_OUT_KEY = "analytics_optout";
+
+const readLocal = (key: string): string | null => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+
+const isLocalHost = (): boolean =>
+  import.meta.env.DEV || window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+
+// A signed-in Supabase session in this browser means it's the site owner.
+const hasAuthSession = (): boolean => {
+  try {
+    return Object.keys(localStorage).some((key) => key.startsWith("sb-") && key.endsWith("-auth-token"));
+  } catch {
+    return false;
+  }
+};
+
+export const isBrowserExcluded = (): boolean => readLocal(OPT_OUT_KEY) === "1";
+
+// Stop counting this browser. Stays set after signing out.
+export const excludeThisBrowser = (): void => {
+  try {
+    localStorage.setItem(OPT_OUT_KEY, "1");
+  } catch {
+    // Storage unavailable: nothing to remember.
+  }
+};
+
+export const includeThisBrowser = (): void => {
+  try {
+    localStorage.removeItem(OPT_OUT_KEY);
+  } catch {
+    // Storage unavailable: nothing to forget.
+  }
+};
+
+// Visiting any page with ?notrack excludes this browser; ?track counts it again.
+// The flag is removed from the address bar afterwards.
+export const applyTrackingQueryFlag = (): void => {
+  if (typeof window === "undefined") return;
+
+  const params = new URLSearchParams(window.location.search);
+  if (!params.has("notrack") && !params.has("track")) return;
+
+  if (params.has("notrack")) excludeThisBrowser();
+  else includeThisBrowser();
+
+  params.delete("notrack");
+  params.delete("track");
+  const query = params.toString();
+  window.history.replaceState(
+    window.history.state,
+    "",
+    window.location.pathname + (query ? `?${query}` : "") + window.location.hash,
+  );
+};
+
+export const isTrackingDisabled = (): boolean => {
   if (typeof window === "undefined") return true;
 
-  return import.meta.env.DEV || window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+  return isLocalHost() || isBrowserExcluded() || hasAuthSession();
 };
 
 // Generate a unique session ID
@@ -21,6 +83,21 @@ export const getSessionId = (): string => {
   return sessionId;
 };
 
+// Anonymous ID that stays with this browser across visits, so the dashboard
+// can count people rather than sessions. Random, holds no personal data.
+export const getVisitorId = (): string | undefined => {
+  try {
+    let visitorId = localStorage.getItem('analytics_visitor_id');
+    if (!visitorId) {
+      visitorId = crypto.randomUUID();
+      localStorage.setItem('analytics_visitor_id', visitorId);
+    }
+    return visitorId;
+  } catch {
+    return undefined;
+  }
+};
+
 // Detect device type
 export const getDeviceType = (): string => {
   const width = window.innerWidth;
@@ -29,14 +106,26 @@ export const getDeviceType = (): string => {
   return 'desktop';
 };
 
-// Get referrer info
+// Get referrer info. 404.html saves the original referrer before it redirects
+// deep links through "/", which would otherwise make every such visit look
+// like it came from this site.
 export const getReferrer = (): string => {
-  const referrer = document.referrer;
+  let referrer = document.referrer;
+  try {
+    const saved = sessionStorage.getItem('spa-redirect-referrer');
+    if (saved !== null) {
+      sessionStorage.removeItem('spa-redirect-referrer');
+      referrer = saved;
+    }
+  } catch {
+    // Storage unavailable: use document.referrer.
+  }
+
   if (!referrer) return 'direct';
-  
+
   try {
     const url = new URL(referrer);
-    return url.hostname;
+    return url.hostname === window.location.hostname ? 'internal' : url.hostname;
   } catch {
     return 'unknown';
   }
@@ -44,7 +133,7 @@ export const getReferrer = (): string => {
 
 // Call the edge function for analytics operations
 const callAnalyticsEdge = async (action: string, data: Record<string, unknown>): Promise<boolean> => {
-  if (isLocalAnalyticsDisabled()) {
+  if (isTrackingDisabled()) {
     return true;
   }
 
@@ -125,7 +214,7 @@ export const trackEvent = async (
     page_path: pagePath || window.location.pathname,
     element_id: elementId,
     scroll_depth: scrollDepth,
-    metadata: metadata,
+    metadata: { ...metadata, visitor_id: getVisitorId() },
   });
 };
 

@@ -15,6 +15,9 @@
     // Store the path in sessionStorage for the main app to read
     sessionStorage.setItem('spa-redirect-path', path + query + hash);
 
+    // Keep the real referrer: after the redirect it would be this site
+    sessionStorage.setItem('spa-redirect-referrer', document.referrer);
+
     // Redirect to the root
     window.location.replace('/');
   </script>
